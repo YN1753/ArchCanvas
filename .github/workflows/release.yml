@@ -198,3 +198,47 @@ jobs:
             release-assets/sha256sums.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  deploy:
+    name: Deploy to RackNerd VPS
+    needs: publish-release
+    runs-on: ubuntu-latest
+    concurrency:
+      group: vps-deploy-archcanvas
+      cancel-in-progress: false
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: Check Deploy Credentials
+        id: check-secrets
+        run: |
+          if [ -z "${{ secrets.VPS_SSH_KEY }}" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Deploy Official Release Binary to RackNerd VPS
+        if: steps.check-secrets.outputs.skip == 'false'
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST || '198.84.85.196' }}
+          username: ${{ secrets.VPS_USER || 'root' }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: ${{ secrets.VPS_PORT || 22 }}
+          script: |
+            set -e
+            TAG="${{ github.ref_name }}"
+            mkdir -p /tmp/archcanvas-ci && cd /tmp/archcanvas-ci
+            curl -fsSL -o archcanvas-linux-amd64.tar.gz "https://github.com/YN1753/ArchCanvas/releases/download/${TAG}/archcanvas-linux-amd64.tar.gz"
+            curl -fsSL -o sha256sums.txt "https://github.com/YN1753/ArchCanvas/releases/download/${TAG}/sha256sums.txt"
+            grep 'archcanvas-linux-amd64.tar.gz' sha256sums.txt | sha256sum -c -
+            tar -xzf archcanvas-linux-amd64.tar.gz
+            chmod +x archcanvas
+            systemctl stop archcanvas || true
+            mv archcanvas /opt/archcanvas/archcanvas
+            rm -rf /tmp/archcanvas-ci
+            systemctl start archcanvas
+            sleep 2
+            systemctl is-active --quiet archcanvas
+            curl -fsS http://127.0.0.1:8095/api/v1/showcase/status >/dev/null
+            echo "ArchCanvas ${TAG} deployed and verified!"
